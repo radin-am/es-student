@@ -1,52 +1,67 @@
 #include <stdio.h>
 #include "pico/stdlib.h"
-#include "led.h"
 #include "log.h"
+#include "device.h"
 #include "profiling.h"
 #include "stdio-text-protocol.h"
 #include "api.h"
+#include "led-task.h"
+#include "button-task.h"
+#include "pi-task.h"
 
-#define BLINK_HALF_PERIOD_MS 500
-
-static uint64_t last_toggle_us = 0;
-
-static void blink(void)
+// номера секундомеров выбирает main.c
+typedef enum
 {
-    uint64_t now_us = time_us_64();
-
-    if (now_us - last_toggle_us >= BLINK_HALF_PERIOD_MS * 1000)
-    {
-        last_toggle_us = now_us;
-        led_toggle();
-    }
-}
+    STOPWATCH_LOOP = 0,
+    STOPWATCH_COMMAND,
+    STOPWATCH_LED,
+    STOPWATCH_BUTTON,
+    STOPWATCH_PI,
+} stopwatch_id_t;
 
 int main(void)
 {
-    // инициализируем стандартный ввод-вывод и светодиод
     stdio_init_all();
-    led_init();
 
-    // запоминаем начальное показание часов для профилирования
-    profiling_init();
+    LOG_INF("%s %s\n", FIRMWARE_NAME, FIRMWARE_VERSION);
 
-    // готовим протокол до входа в суперцикл
+    led_task_init();
+    button_task_init();
     stdio_text_protocol_init();
+
+    // заводим секундомеры с именами из приложения Б
+    profiling_stopwatch_init(STOPWATCH_LOOP,    "loop");
+    profiling_stopwatch_init(STOPWATCH_COMMAND, "command");
+    profiling_stopwatch_init(STOPWATCH_LED,     "led");
+    profiling_stopwatch_init(STOPWATCH_BUTTON,  "button");
+    profiling_stopwatch_init(STOPWATCH_PI,      "pi");
 
     while (1)
     {
-        // учитываем прошлую итерацию
-        profiling_iteration();
+        profiling_start(STOPWATCH_LOOP);
 
-        // мигаем светодиодом
-        blink();
+        profiling_start(STOPWATCH_BUTTON);
+        button_task_handle();
+        profiling_stop(STOPWATCH_BUTTON);
 
-        // принятая строка становится командой, команда — действием прибора
+        profiling_start(STOPWATCH_LED);
+        led_task_handle();
+        profiling_stop(STOPWATCH_LED);
+
+        profiling_start(STOPWATCH_PI);
+        pi_task_handle();
+        profiling_stop(STOPWATCH_PI);
+
+        // приём символа и выполнение команды — между стартом и остановкой STOPWATCH_COMMAND
+        profiling_start(STOPWATCH_COMMAND);
         const command_t *command = stdio_text_protocol_handle();
         if (command != NULL)
         {
             LOG_DBG("got %s\n", command->name);
             api_handle(command);
         }
+        profiling_stop(STOPWATCH_COMMAND);
+
+        profiling_stop(STOPWATCH_LOOP);
     }
 }
